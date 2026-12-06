@@ -78,27 +78,36 @@ function Start-StepHeartbeat {
     $script:Heartbeat = $hb
 }
 
-# 끊기거나 일부만 끝나면 고객이 여러 번 나눠 붙여넣지 않도록 진단 내용을 한 덩어리로 보여 줍니다.
-function Write-FailureReport($result, $message) {
-    $safe = [string]$message
-    if ($env:USERPROFILE) { $safe = $safe.Replace($env:USERPROFILE, '~') }
-    $safe = $safe -replace '\x1B\[[0-?]*[ -/]*[@-~]', ''
-    $safe = ($safe -replace '\s+', ' ').Trim()
-    if ($safe.Length -gt 800) { $safe = $safe.Substring(0, 800) + ' ...' }
+# 끊기거나 일부만 끝나면 고객이 여러 번 나눠 붙여넣지 않도록 무엇이 문제인지 한 덩어리로 보여 줍니다.
+# 고객은 항목마다 문제·해결 두 줄만 읽으면 되고, 도우미·운영자에게 필요한 원문은 '기록' 줄에 남깁니다.
+$RERUN = '꾸미기 명령을 다시 실행하세요. 이미 끝난 항목은 건너뜁니다.'
+function New-Problem($item, $problem, $fix, $detail) {
+    [PSCustomObject]@{ Item = $item; Problem = $problem; Fix = $fix; Detail = $detail }
+}
+
+function Write-FailureReport($result, $entries) {
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $width = try { $Host.UI.RawUI.BufferSize.Width } catch { '알 수 없음' }
-    $report = @(
-        '---------- 설치 실패 보고 시작 ----------'
-        '설치기: win-iterm2 (터미널 꾸미기)'
-        "결과: $result"
-        "단계: $script:StepLabel"
-        "오류: $safe"
-        "걸린 시간: $([int]$script:Stopwatch.Elapsed.TotalSeconds)초"
-        "OS: Windows $([Environment]::OSVersion.Version)"
-        "칩: $env:PROCESSOR_ARCHITECTURE"
-        "PowerShell: $($PSVersionTable.PSVersion) / 코드페이지 $([Console]::OutputEncoding.CodePage) / 창 폭 $width / 관리자 $isAdmin"
-        '---------- 설치 실패 보고 끝 ----------'
-    ) -join "`r`n"
+    $total = [int]$script:Stopwatch.Elapsed.TotalSeconds
+    $took = if ($total -ge 60) { "$([math]::Floor($total / 60))분 $($total % 60)초" } else { "${total}초" }
+    $lines = @('========== 설치 실패 보고 ==========', "결과: $result")
+    $n = 0
+    foreach ($e in @($entries)) {
+        $n++
+        $lines += @('', "[$n] $($e.Item)", "    문제: $($e.Problem)", "    해결: $($e.Fix)")
+        $safe = [string]$e.Detail
+        if ($env:USERPROFILE) { $safe = $safe.Replace($env:USERPROFILE, '~') }
+        $safe = $safe -replace '\x1B\[[0-?]*[ -/]*[@-~]', ''
+        $safe = ($safe -replace '\s+', ' ').Trim()
+        if ($safe.Length -gt 800) { $safe = $safe.Substring(0, 800) + ' ...' }
+        if ($safe) { $lines += "    기록: $safe" }
+    }
+    $lines += @(
+        ''
+        "환경: Windows $([Environment]::OSVersion.Version) · $env:PROCESSOR_ARCHITECTURE · PowerShell $($PSVersionTable.PSVersion) · 코드페이지 $([Console]::OutputEncoding.CodePage) · 창 폭 $width · 관리자 $(if ($isAdmin) { '예' } else { '아님' }) · 걸린 시간 $took (win-iterm2 터미널 꾸미기)"
+        '========== 보고 끝 =========='
+    )
+    $report = $lines -join "`r`n"
     Write-Host ''
     Write-Host $report
     $copied = $false
@@ -108,7 +117,7 @@ function Write-FailureReport($result, $message) {
     }
     catch { $copied = $false }
     if ($copied) { Write-Host '  위 보고를 복사해 두었습니다. 설치 도우미 입력칸에 그대로 붙여넣어 주세요.' -ForegroundColor Yellow }
-    else { Write-Host '  위 보고를 시작 줄부터 끝 줄까지 복사해 설치 도우미 입력칸에 붙여넣어 주세요.' -ForegroundColor Yellow }
+    else { Write-Host "  위 보고를 '설치 실패 보고' 줄부터 '보고 끝' 줄까지 복사해 설치 도우미 입력칸에 붙여넣어 주세요." -ForegroundColor Yellow }
 }
 
 function Step($msg) {
@@ -119,7 +128,11 @@ function Step($msg) {
 }
 function Ok($msg) { Write-Host "    OK   $msg" -ForegroundColor Green }
 function Skip($msg) { Write-Host "    --   $msg" -ForegroundColor DarkGray }
-function Warn($msg) { $script:Problems += "[$script:StepLabel] $msg"; Write-Host "    !    $msg" -ForegroundColor Yellow }
+function Warn($item, $problem, $fix, $detail) {
+    $script:Problems += New-Problem $item $problem $fix $detail
+    Write-Host "    !    ${item}: $problem" -ForegroundColor Yellow
+    Write-Host "         해결: $fix" -ForegroundColor Yellow
+}
 
 # ───────────────────────── 공통 유틸리티 ─────────────────────────
 
@@ -142,7 +155,7 @@ function Install-WingetPackage($id, $label) {
     Write-Host "         $label 설치 중..." -ForegroundColor DarkGray
     winget install --id $id -e --source winget `
         --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
-    if ($LASTEXITCODE -ne 0) { Warn "$label 설치가 실패했을 수 있습니다 (exit $LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { Warn $label "WinGet으로 $label 설치가 끝나지 않았을 수 있어요." $RERUN "winget exit=$LASTEXITCODE" }
     else { Ok "$label 설치됨" }
     Update-SessionPath
 }
@@ -199,7 +212,7 @@ function Install-NerdFont($face) {
     catch { $detail = $_.Exception.Message }
 
     if (Test-FontInstalled $face) { Ok "$face 설치됨"; return $true }
-    Warn "$face 를 설치하지 못했습니다 ($detail). 터미널은 기본 글꼴로 둡니다."
+    Warn "글꼴 $face" '글꼴을 설치하지 못해 터미널은 기본 글꼴로 둡니다. 프롬프트 아이콘이 네모로 보일 수 있지만 클로드 코드 사용에는 지장 없어요.' "인터넷 연결을 확인하고 $RERUN" $detail
     return $false
 }
 
@@ -294,7 +307,7 @@ $r.GetEnumerator() | ForEach-Object { "CHECK {0} {1}" -f $_.Key, $(if ($_.Value)
         foreach ($line in ($result.Output -split '\r?\n')) {
             if ($line -match '^CHECK (\w+) (OK|FAIL)$' -and $labels.ContainsKey($Matches[1])) {
                 $seen[$Matches[1]] = $true
-                if ($Matches[2] -eq 'FAIL') { $script:Problems += "[$script:StepLabel] 검증 실패: $($labels[$Matches[1]])" }
+                if ($Matches[2] -eq 'FAIL') { $script:Problems += New-Problem "확인: $($labels[$Matches[1]])" "꾸미기 뒤 확인에서 $($labels[$Matches[1]])이(가) 동작하지 않았어요." "Windows Terminal 창을 전부 닫고 새로 연 뒤 $RERUN" }
                 Write-Host "    $(Format-VerifyLine $labels[$Matches[1]] $Matches[2])"
             }
             elseif ($line) { Write-Host "    $line" }
@@ -433,7 +446,7 @@ else {
     }
 
     if (-not $wtPath) {
-        Warn 'Windows Terminal 설정 파일을 찾지 못했습니다. 터미널을 한 번 실행한 뒤 이 스크립트를 다시 돌리세요.'
+        Warn 'Windows Terminal 설정' 'Windows Terminal 설정 파일을 찾지 못했어요. 한 번도 열지 않은 터미널은 설정 파일이 없어요.' "Windows Terminal을 한 번 열었다 닫은 뒤 $RERUN"
     }
     else {
         Backup-File $wtPath
@@ -526,15 +539,13 @@ if (-not $script:FontReady) {
 }
 
 if ($script:Problems.Count) {
-    # 문제마다 어느 단계인지 붙어 있어, 마지막 단계 이름을 적으면 오히려 헷갈립니다.
-    $script:StepLabel = '끝까지 진행함'
-    Write-FailureReport '일부 미완료' ($script:Problems -join ' / ')
+    Write-FailureReport "$($script:Problems.Count)곳이 끝나지 않았어요 (터미널과 클로드 코드는 그대로 쓸 수 있어요)" $script:Problems
 }
 
 }
 catch {
     Stop-StepHeartbeat
-    Write-FailureReport '중단됨' $_.Exception.Message
+    Write-FailureReport "$script:StepLabel 단계에서 멈췄어요" (New-Problem $script:StepLabel '꾸미기가 이 단계에서 멈췄어요. 터미널과 클로드 코드는 그대로 쓸 수 있어요.' "$RERUN 같은 문제가 반복되면 이 보고를 도우미에 보내 주세요." $_.Exception.Message)
     throw
 }
 finally {

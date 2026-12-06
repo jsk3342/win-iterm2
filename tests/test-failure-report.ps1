@@ -12,9 +12,11 @@ function Check($name, [bool]$ok) {
 }
 function Korean([int[]]$codes) { -join ($codes | ForEach-Object { [char]$_ }) }
 
-$reportStart = Korean 0xC124,0xCE58,0x20,0xC2E4,0xD328,0x20,0xBCF4,0xACE0,0x20,0xC2DC,0xC791   # install failure report start
-$partial     = Korean 0xC77C,0xBD80,0x20,0xBBF8,0xC644,0xB8CC                                  # partly unfinished
-$stopped     = Korean 0xC911,0xB2E8,0xB428                                                     # stopped
+$reportStart = Korean 0xC124,0xCE58,0x20,0xC2E4,0xD328,0x20,0xBCF4,0xACE0                      # install failure report
+$partial     = Korean 0xB05D,0xB098,0xC9C0,0x20,0xC54A,0xC558,0xC5B4,0xC694                    # not finished
+$stopped     = Korean 0xBA48,0xCDC4,0xC5B4,0xC694                                              # stopped
+$problemWord = Korean 0xBB38,0xC81C,0x3A,0x20                                                  # problem:
+$fixWord     = Korean 0xD574,0xACB0,0x3A,0x20                                                  # fix:
 $elapsed     = Korean 0xACBD,0xACFC,0x20                                                       # elapsed
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -63,14 +65,16 @@ Check 'Install-Module child turns progress bars off' ($source -match "(?s)``\`$P
 
 # --- the report itself, with a user folder inside the error text
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($source.TrimStart([char]0xFEFF), [ref]$null, [ref]$null)
-$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-FailureReport' }, $true)
-. ([scriptblock]::Create($fn.Extent.Text))
 $script:StepLabel = '2/7 test'
 $script:Stopwatch = [Diagnostics.Stopwatch]::StartNew()
-$shown = (Write-FailureReport 'x' "cannot read $env:USERPROFILE\secret.txt`r`nsecond line") 6>&1 | Out-String
+foreach ($name in 'New-Problem', 'Write-FailureReport') {
+    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$shown = (Write-FailureReport 'x' (New-Problem 'item' 'p' 'f' "cannot read $env:USERPROFILE\secret.txt`r`nsecond line")) 6>&1 | Out-String
 Check 'report hides the user folder' ((-not $shown.Contains($env:USERPROFILE)) -and $shown.Contains('~\secret.txt'))
 Check 'report keeps a multi-line error on one line' ($shown -match 'secret\.txt second line')
-$shown = (Write-FailureReport 'x' ("$([char]27)[31;1mFIRST_LINE$([char]27)[0m`nSECOND_LINE")) 6>&1 | Out-String
+$shown = (Write-FailureReport 'x' (New-Problem 'item' 'p' 'f' "$([char]27)[31;1mFIRST_LINE$([char]27)[0m`nSECOND_LINE")) 6>&1 | Out-String
 Check 'report strips ANSI and retains the error details' ((-not $shown.Contains([string][char]27)) -and $shown.Contains('FIRST_LINE SECOND_LINE'))
 
 
@@ -79,7 +83,8 @@ $r = Run-Installer @('-FontFace', 'NoSuchFontX') $null
 Check 'partial: exit code stays 0' ($r.Code -eq 0)
 Check 'partial: report is printed' ($r.Text.Contains($reportStart))
 Check 'partial: result says partly unfinished' ($r.Text.Contains($partial))
-Check 'partial: report names the font and the step it failed on' ($r.Text -match '\[2/7 [^\]]*\][^\r\n]*NoSuchFontX')
+Check 'partial: report names the font as an item' ($r.Text -match '\[\d+\] [^\r\n]*NoSuchFontX')
+Check 'partial: item says what went wrong and what to do' ($r.Text.Contains($problemWord) -and $r.Text.Contains($fixWord))
 
 # --- winget missing: stops with an error and a report
 $noWinget = "$env:WINDIR\System32;$env:WINDIR;$env:WINDIR\System32\WindowsPowerShell\v1.0"
@@ -88,7 +93,7 @@ Check 'stopped: exit code is not 0' ($r.Code -ne 0)
 Check 'stopped: report is printed' ($r.Text.Contains($reportStart))
 Check 'stopped: result says stopped' ($r.Text.Contains($stopped))
 Check 'stopped: report names winget' ($r.Text -match 'winget')
-Check 'stopped: report has the OS and PowerShell' ($r.Text -match 'OS: Windows \d' -and $r.Text -match 'PowerShell: 5\.1')
+Check 'stopped: report has the OS and PowerShell' ($r.Text -match 'Windows \d' -and $r.Text -match 'PowerShell 5\.1')
 
 # --- a healthy rerun prints no report
 $r = Run-Installer @() $null
