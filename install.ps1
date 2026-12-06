@@ -307,7 +307,10 @@ $r.GetEnumerator() | ForEach-Object { "CHECK {0} {1}" -f $_.Key, $(if ($_.Value)
         foreach ($line in ($result.Output -split '\r?\n')) {
             if ($line -match '^CHECK (\w+) (OK|FAIL)$' -and $labels.ContainsKey($Matches[1])) {
                 $seen[$Matches[1]] = $true
-                if ($Matches[2] -eq 'FAIL') { $script:Problems += New-Problem "확인: $($labels[$Matches[1]])" "꾸미기 뒤 확인에서 $($labels[$Matches[1]])이(가) 동작하지 않았어요." "Windows Terminal 창을 전부 닫고 새로 연 뒤 $RERUN" }
+                if ($Matches[2] -eq 'FAIL') {
+                    # 이 함수는 시험에서 따로 떼어 돌리므로 다른 도우미 함수 없이 항목을 만든다.
+                    $script:Problems += [PSCustomObject]@{ Item = "확인: $($labels[$Matches[1]])"; Problem = "꾸미기 뒤 확인에서 $($labels[$Matches[1]])이(가) 동작하지 않았어요."; Fix = 'Windows Terminal 창을 전부 닫고 새로 연 뒤 꾸미기 명령을 다시 실행하세요. 이미 끝난 항목은 건너뜁니다.'; Detail = $null }
+                }
                 Write-Host "    $(Format-VerifyLine $labels[$Matches[1]] $Matches[2])"
             }
             elseif ($line) { Write-Host "    $line" }
